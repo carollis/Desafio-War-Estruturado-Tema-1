@@ -1,0 +1,405 @@
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+
+/* ---------------------------
+   DEFINIÇÕES E TIPOS
+   --------------------------- */
+
+#define MAX_STR 128
+#define HASH_SIZE 31   /* primo pequeno para exemplo */
+
+typedef struct Sala {
+    char nome[MAX_STR];
+    char pista[MAX_STR]; /* pista associada à sala (pode ser string vazia) */
+    struct Sala *esq;
+    struct Sala *dir;
+} Sala;
+
+/* Nó da BST para pistas coletadas */
+typedef struct PistaNode {
+    char pista[MAX_STR];
+    struct PistaNode *left;
+    struct PistaNode *right;
+} PistaNode;
+
+/* Entrada na tabela hash: associa pista -> suspeito */
+typedef struct HashEntry {
+    char pista[MAX_STR];
+    char suspeito[MAX_STR];
+    struct HashEntry *next;
+} HashEntry;
+
+/* Tabela hash como vetor de ponteiros para listas encadeadas */
+typedef struct {
+    HashEntry *buckets[HASH_SIZE];
+} HashTable;
+
+/* ---------------------------
+   FUNÇÕES AUXILIARES
+   --------------------------- */
+
+/* remove newline de fgets */
+void trim_newline(char *s) {
+    size_t L = strlen(s);
+    if (L > 0 && s[L-1] == '\n') s[L-1] = '\0';
+}
+
+/* calculo simples de hash: soma de bytes mod HASH_SIZE */
+unsigned int hash_func(const char *s) {
+    unsigned long h = 0;
+    while (*s) { h = (h * 131 + (unsigned char)(*s)); s++; }
+    return (unsigned int)(h % HASH_SIZE);
+}
+
+/* ---------------------------
+   Funções da Tabela Hash
+   --------------------------- */
+
+/*
+ inserirNaHash - insere associação pista -> suspeito na tabela hash.
+ Se já existir entrada para a mesma pista, não duplica (atualiza para o mesmo suspeito).
+ Comentário: implementa encadeamento simples.
+*/
+void inserirNaHash(HashTable *ht, const char *pista, const char *suspeito) {
+    if (!ht || !pista) return;
+    unsigned int idx = hash_func(pista);
+    HashEntry *cur = ht->buckets[idx];
+    while (cur) {
+        if (strcmp(cur->pista, pista) == 0) {
+            /* já existe; atualiza suspeito (ou mantém) */
+            strncpy(cur->suspeito, suspeito, MAX_STR-1);
+            cur->suspeito[MAX_STR-1] = '\0';
+            return;
+        }
+        cur = cur->next;
+    }
+    /* não encontrou; cria novo entry */
+    HashEntry *novo = (HashEntry*) malloc(sizeof(HashEntry));
+    if (!novo) { perror("malloc"); exit(1); }
+    strncpy(novo->pista, pista, MAX_STR-1);
+    novo->pista[MAX_STR-1] = '\0';
+    strncpy(novo->suspeito, suspeito, MAX_STR-1);
+    novo->suspeito[MAX_STR-1] = '\0';
+    novo->next = ht->buckets[idx];
+    ht->buckets[idx] = novo;
+}
+
+/*
+ encontrarSuspeito - consulta a tabela hash pela pista e retorna o suspeito (string)
+ Retorna NULL se não encontrado.
+ OBS: retorna ponteiro para string dentro da entrada; não free aqui.
+*/
+char* encontrarSuspeito(HashTable *ht, const char *pista) {
+    if (!ht || !pista) return NULL;
+    unsigned int idx = hash_func(pista);
+    HashEntry *cur = ht->buckets[idx];
+    while (cur) {
+        if (strcmp(cur->pista, pista) == 0) {
+            return cur->suspeito;
+        }
+        cur = cur->next;
+    }
+    return NULL;
+}
+
+/* inicializa tabela hash */
+void inicializarHash(HashTable *ht) {
+    for (int i = 0; i < HASH_SIZE; ++i) ht->buckets[i] = NULL;
+}
+
+/* libera memória da hash */
+void liberarHash(HashTable *ht) {
+    for (int i = 0; i < HASH_SIZE; ++i) {
+        HashEntry *cur = ht->buckets[i];
+        while (cur) {
+            HashEntry *nx = cur->next;
+            free(cur);
+            cur = nx;
+        }
+        ht->buckets[i] = NULL;
+    }
+}
+
+/* ---------------------------
+   Funções da BST de Pistas
+   --------------------------- */
+
+/*
+ inserirPista - Insere uma pista na BST de forma ordenada.
+ Se a pista já existe, não insere duplicata.
+ Retorna ponteiro raiz (possivelmente nova).
+ Comentário: usa strcmp para ordenação lexicográfica.
+*/
+PistaNode* inserirPista(PistaNode *raiz, const char *pista) {
+    if (pista == NULL || strlen(pista) == 0) return raiz;
+    if (raiz == NULL) {
+        PistaNode *novo = (PistaNode*) malloc(sizeof(PistaNode));
+        if (!novo) { perror("malloc"); exit(1); }
+        strncpy(novo->pista, pista, MAX_STR-1);
+        novo->pista[MAX_STR-1] = '\0';
+        novo->left = novo->right = NULL;
+        return novo;
+    }
+    int cmp = strcmp(pista, raiz->pista);
+    if (cmp == 0) {
+        /* já existe */
+        return raiz;
+    } else if (cmp < 0) {
+        raiz->left = inserirPista(raiz->left, pista);
+    } else {
+        raiz->right = inserirPista(raiz->right, pista);
+    }
+    return raiz;
+}
+
+/* imprime em-ordem (lexicográfico) as pistas coletadas */
+void imprimirPistasInOrder(PistaNode *raiz) {
+    if (!raiz) return;
+    imprimirPistasInOrder(raiz->left);
+    printf(" - %s\n", raiz->pista);
+    imprimirPistasInOrder(raiz->right);
+}
+
+/* libera BST de pistas */
+void liberarPistas(PistaNode *raiz) {
+    if (!raiz) return;
+    liberarPistas(raiz->left);
+    liberarPistas(raiz->right);
+    free(raiz);
+}
+
+/* ---------------------------
+   Funções da Mansão (árvore de salas)
+   --------------------------- */
+
+/*
+ criarSala - cria dinamicamente um nó de sala com nome e pista.
+ nome: string identificadora. pista: string associada (pode ser "").
+ Retorna ponteiro para Sala alocada.
+ Comentário: aloca memória e inicializa ponteiros filhos em NULL.
+*/
+Sala* criarSala(const char *nome, const char *pista) {
+    Sala *s = (Sala*) malloc(sizeof(Sala));
+    if (!s) { perror("malloc"); exit(1); }
+    strncpy(s->nome, nome, MAX_STR-1); s->nome[MAX_STR-1] = '\0';
+    if (pista) {
+        strncpy(s->pista, pista, MAX_STR-1);
+        s->pista[MAX_STR-1] = '\0';
+    } else {
+        s->pista[0] = '\0';
+    }
+    s->esq = s->dir = NULL;
+    return s;
+}
+
+/* libera árvore de salas recursivamente */
+void liberarSalas(Sala *root) {
+    if (!root) return;
+    liberarSalas(root->esq);
+    liberarSalas(root->dir);
+    free(root);
+}
+
+/* ---------------------------
+   Sistema de exploração
+   --------------------------- */
+
+/*
+ explorarSalas - navega interativamente pela árvore de salas.
+ Parâmetros:
+  - atual: ponteiro para sala atual (navegação começa no nó raiz fornecido)
+  - pistasColetadas: ponteiro para ponteiro da raiz da BST de pistas (para inserir)
+  - ht: tabela hash para relacionar pistas a suspeitos (pode já estar populada)
+ Funcionamento:
+  - Ao entrar em uma sala, exibe nome e pista (se houver).
+  - Se a sala tem pista, insere na BST de pistas coletadas (não duplica).
+  - Pergunta ao jogador: ir para esquerda (e), direita (d) ou sair (s).
+  - A navegação ocorre enquanto o jogador não digitar 's'.
+ Comentário: função interativa baseada em laço; não usa recursão para manter estado do jogador.
+*/
+void explorarSalas(Sala *root, PistaNode **pistasColetadas, HashTable *ht) {
+    if (!root) return;
+    Sala *atual = root;
+    char escolha[8];
+
+    printf("\n=== Inicio da exploracao da mansion ===\n");
+    while (1) {
+        printf("\nVoce esta na sala: %s\n", atual->nome);
+        if (strlen(atual->pista) > 0) {
+            printf("Voce encontrou uma pista: \"%s\"\n", atual->pista);
+            /* adiciona na BST de pistas coletadas (evita duplicatas) */
+            *pistasColetadas = inserirPista(*pistasColetadas, atual->pista);
+            /* Observação: associação pista->suspeito deve estar presente na hash
+               (pode ter sido inserida previamente no main). */
+        } else {
+            printf("Nao ha pistas visiveis nesta sala.\n");
+        }
+
+        printf("\nEscolha: (e) esquerda, (d) direita, (s) sair exploracao: ");
+        if (!fgets(escolha, sizeof(escolha), stdin)) break;
+        trim_newline(escolha);
+        if (strlen(escolha) == 0) continue;
+        char c = escolha[0];
+        if (c == 's' || c == 'S') {
+            printf("Encerrando exploracao.\n");
+            break;
+        } else if (c == 'e' || c == 'E') {
+            if (atual->esq) {
+                atual = atual->esq;
+            } else {
+                printf("Nao ha sala a esquerda. Permanece na mesma sala.\n");
+            }
+        } else if (c == 'd' || c == 'D') {
+            if (atual->dir) {
+                atual = atual->dir;
+            } else {
+                printf("Nao ha sala a direita. Permanece na mesma sala.\n");
+            }
+        } else {
+            printf("Opcao invalida.\n");
+        }
+    }
+}
+
+/* ---------------------------
+   Julgamento final
+   --------------------------- */
+
+/*
+ verificarSuspeitoFinal - verifica se o suspeito acusado tem pelo menos 2 pistas
+ apontando para ele. Para isso, percorre a BST de pistas coletadas e consulta a hash
+ para cada pista; conta quantas mapeiam para 'acusado'.
+ Retorna count (número de pistas que apontam para acusado).
+ Comentário: use inorder traversal (ou qualquer) para contar.
+*/
+int verificarSuspeitoFinal(PistaNode *raiz, HashTable *ht, const char *acusado) {
+    if (!raiz || !ht || !acusado) return 0;
+    int contador = 0;
+
+    /* traversal recursivo */
+    void contarRec(PistaNode *n) {
+        if (!n) return;
+        contarRec(n->left);
+        char *sus = encontrarSuspeito(ht, n->pista);
+        if (sus && strcmp(sus, acusado) == 0) {
+            contador++;
+        }
+        contarRec(n->right);
+    }
+    contarRec(raiz);
+    return contador;
+}
+
+/* ---------------------------
+   Mapa fixo da mansao e associacoes pista->suspeito
+   --------------------------- */
+
+/* Monta mapa fixo (árvore de salas). A topologia é definida manualmente aqui. */
+Sala* montarMansaoExemplo() {
+    /* Criamos salas com pistas codificadas conforme regra (pistas curtas) */
+    Sala *entrada = criarSala("Entrada", "pegadas molhadas");
+    Sala *hall = criarSala("Hall", "");
+    Sala *biblioteca = criarSala("Biblioteca", "livro deslocado");
+    Sala *cozinha = criarSala("Cozinha", "faca com marcas");
+    Sala *alcova = criarSala("Alcova", "fio de tecido vermelho");
+    Sala *escritorio = criarSala("Escritorio", "caneta de luxo");
+    Sala *sofa_room = criarSala("Sala de Sofá", "");
+    Sala *sotao = criarSala("Sotao", "cartao de visita");
+    Sala *jardim = criarSala("Jardim", "semente incomum");
+
+    /* monta a árvore (exemplo) */
+    /*            entrada
+                 /    \
+               hall  cozinha
+              /  \    /   \
+     biblioteca  escritorio alcova sofa_room
+        /  \        ...
+     sotao jardim
+    */
+    entrada->esq = hall;
+    entrada->dir = cozinha;
+
+    hall->esq = biblioteca;
+    hall->dir = escritorio;
+
+    biblioteca->esq = sotao;
+    bibliography: ; /* etiqueta falsa para manter editor feliz */
+    biblioteca->dir = jardim;
+
+    cozinha->esq = alcova;
+    cozinha->dir = sofa_room;
+
+    /* outros nós já sem filhos (sotao, jardim, escritorio, alcova, sofa_room) */
+
+    return entrada;
+}
+
+/* popula a hash com associações pista -> suspeito (regras codificadas) */
+void popularHashPadrao(HashTable *ht) {
+    /* Exemplo: três suspeitos: "Sr. Verde", "Sra. Azul", "Dr. Amarelo" */
+    inserirNaHash(ht, "pegadas molhadas", "Sr. Verde");
+    inserirNaHash(ht, "livro deslocado", "Sra. Azul");
+    inserirNaHash(ht, "faca com marcas", "Dr. Amarelo");
+    inserirNaHash(ht, "fio de tecido vermelho", "Sra. Azul");
+    inserirNaHash(ht, "caneta de luxo", "Sr. Verde");
+    inserirNaHash(ht, "cartao de visita", "Dr. Amarelo");
+    inserirNaHash(ht, "semente incomum", "Sr. Verde");
+}
+
+/* ---------------------------
+   FUNCAO PRINCIPAL
+   --------------------------- */
+
+int main() {
+    /* Inicializacoes */
+    HashTable ht;
+    inicializarHash(&ht);
+    popularHashPadrao(&ht);
+
+    Sala *mansao = montarMansaoExemplo();
+
+    PistaNode *pistasColetadas = NULL;
+
+    /* Mensagem inicial */
+    printf("Bem-vindo(a) a Detective Quest - Exploracao da Mansao\n");
+    printf("Explore as salas, colete pistas e acuse um suspeito ao final.\n");
+    printf("Comandos durante a exploracao: 'e' = esquerda, 'd' = direita, 's' = sair\n");
+
+    /* Explorar salas (interativo) */
+    explorarSalas(mansao, &pistasColetadas, &ht);
+
+    /* Fim da exploracao -> listar pistas coletadas */
+    printf("\n=== Pistas coletadas (ordem lexicografica) ===\n");
+    if (!pistasColetadas) {
+        printf("(nenhuma pista coletada)\n");
+    } else {
+        imprimirPistasInOrder(pistasColetadas);
+    }
+
+    /* Fase de acusacao */
+    char acusado[MAX_STR];
+    printf("\nDigite o nome do suspeito que deseja acusar (ex.: 'Sr. Verde'): ");
+    if (!fgets(acusado, sizeof(acusado), stdin)) acusado[0] = '\0';
+    trim_newline(acusado);
+
+    if (strlen(acusado) == 0) {
+        printf("Nenhum suspeito fornecido. Encerrando sem julgamento.\n");
+    } else {
+        int cont = verificarSuspeitoFinal(pistasColetadas, &ht, acusado);
+        printf("\nPistas que apontam para '%s': %d\n", acusado, cont);
+        if (cont >= 2) {
+            printf("Acusacao sustentavel! %s e considerado(a) culpado(a).\n", acusado);
+        } else {
+            printf("Acusacao fraca. Nem todas as evidencias apoiam a acusacao contra %s.\n", acusado);
+        }
+    }
+
+    /* limpeza de memoria */
+    liberarPistas(pistasColetadas);
+    liberarHash(&ht);
+    liberarSalas(mansao);
+
+    printf("\nObrigado por jogar Detective Quest - Fim.\n");
+    return 0;
+}
